@@ -5,84 +5,58 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"time"
+
+	"gitlab-service/internal/telemetry"
+
+	sdkserver "github.com/lordtor/workflow-sdk/server"
 )
 
-// Server represents the HTTP server
 type Server struct {
-	addr   string
-	server *http.Server
+	addr          string
+	server        *http.Server
+	actionConsole http.Handler
 }
 
-// HealthResponse represents the health check response
-type HealthResponse struct {
-	Status        string                 `json:"status"`
-	ServiceName   string                 `json:"service_name"`
-	Timestamp     time.Time              `json:"timestamp"`
-	UptimeSeconds int64                  `json:"uptime_seconds"`
-	Checks        map[string]interface{} `json:"checks"`
-}
+type HealthResponse = sdkserver.HealthResponse
 
-// NewServer creates a new HTTP server
 func NewServer(addr string) *Server {
 	return &Server{
 		addr: addr,
 	}
 }
 
-// Start starts the HTTP server
-func (s *Server) Start(startTime time.Time, natsConnected, gitlabConnected bool) {
+func (s *Server) WithActionConsole(handler http.Handler) *Server {
+	s.actionConsole = handler
+	return s
+}
+
+func (s *Server) Start(startTime time.Time, natsConnected func() bool, gitlabConnected func() bool) {
 	mux := http.NewServeMux()
 
-	// Health check endpoint
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		checks := map[string]interface{}{
-			"nats":   natsConnected,
-			"gitlab": gitlabConnected,
-		}
+	// NATS is the service's own infrastructure: without it no command ever arrives,
+	// so it belongs in health. GitLab is a third party — an outage there stops the
+	// service from serving, but the process is fine, so it only gates readiness.
+	health := func() []sdkserver.DependencyCheck {
+		natsOK := natsConnected != nil && natsConnected()
+		telemetry.SetDependencyStatus("nats", natsOK)
+		return []sdkserver.DependencyCheck{{Name: "nats", OK: natsOK}}
+	}
 
-		// Determine overall status
-		status := "healthy"
-		if !natsConnected {
-			status = "unhealthy"
-		}
+	readiness := func() []sdkserver.DependencyCheck {
+		checks := health()
+		gitlabOK := gitlabConnected != nil && gitlabConnected()
+		telemetry.SetDependencyStatus("gitlab", gitlabOK)
+		return append(checks, sdkserver.DependencyCheck{Name: "gitlab", OK: gitlabOK})
+	}
 
-		response := HealthResponse{
-			Status:        status,
-			ServiceName:   "gitlab-service",
-			Timestamp:     time.Now(),
-			UptimeSeconds: int64(time.Since(startTime).Seconds()),
-			Checks:        checks,
-		}
+	sdkserver.RegisterHealthEndpointsWithReadiness(mux, "gitlab-service", startTime, health, readiness)
 
-		w.Header().Set("Content-Type", "application/json")
-		if status == "unhealthy" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-		json.NewEncoder(w).Encode(response)
-	})
+	if s.actionConsole != nil {
+		mux.Handle("/api/v1/", s.actionConsole)
+	}
 
-	// Readiness endpoint
-	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
-		if natsConnected && gitlabConnected {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			json.NewEncoder(w).Encode(map[string]string{"status": "ready"})
-		} else {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			json.NewEncoder(w).Encode(map[string]string{"status": "not ready"})
-		}
-	})
-
-	// Liveness endpoint
-	mux.HandleFunc("/live", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{"status": "alive"})
-	})
-
-	// Service info endpoint
 	mux.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
 		info := map[string]interface{}{
 			"name":        "gitlab-service",
@@ -93,12 +67,42 @@ func (s *Server) Start(startTime time.Time, natsConnected, gitlabConnected bool)
 				"GET /ready - Readiness check",
 				"GET /live - Liveness check",
 				"GET /info - Service information",
+				"GET /metrics - Prometheus metrics",
+				"GET /openapi.yaml - OpenAPI specification",
+				"GET /docs - OpenAPI shortcut",
+				"GET /api/v1/operations - Action Console operations",
+				"POST /api/v1/operations/{operation} - Run Action Console operation",
+				"GET /api/v1/projects/{project}/options/{kind} - Project lookup options",
+				"GET /api/v1/mirrors/manual-activity - Manual mirror activity",
+				"POST /api/v1/mirrors/operations/{operation} - Run mirror operation",
 			},
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(info)
 	})
+
+	mux.HandleFunc("/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
+		data, err := os.ReadFile("api/openapi.yaml")
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error":   "openapi spec not found",
+				"details": err.Error(),
+			})
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("/docs", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/openapi.yaml", http.StatusTemporaryRedirect)
+	})
+
+	mux.Handle("/metrics", telemetry.Handler())
 
 	s.server = &http.Server{
 		Addr:         s.addr,
@@ -113,7 +117,6 @@ func (s *Server) Start(startTime time.Time, natsConnected, gitlabConnected bool)
 	}
 }
 
-// Stop stops the HTTP server
 func (s *Server) Stop() error {
 	if s.server != nil {
 		return s.server.Close()
@@ -121,11 +124,9 @@ func (s *Server) Stop() error {
 	return nil
 }
 
-// NewMux creates a new HTTP mux with default handlers
 func NewMux() *http.ServeMux {
 	mux := http.NewServeMux()
 
-	// Default handlers
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "gitlab-service is running")
 	})
