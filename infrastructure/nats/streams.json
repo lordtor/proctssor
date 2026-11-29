@@ -59,6 +59,20 @@
       "max_consumers": 100,
       "max_msg_size": 8388608,
       "compression": "none"
+    },
+    {
+      "name": "AUDIT_DLQ",
+      "description": "Dead-letter queue аудита: сообщения wf.evt.audit.*, исчерпавшие MaxDeliver у consumer audit-service-v1.",
+      "subjects": [
+        "wf.audit.dead.>"
+      ],
+      "retention": "limits",
+      "storage": "file",
+      "num_replicas": 1,
+      "max_age": 2592000000000000,
+      "max_msg_size": 1048576,
+      "duplicate_window": 120000000000,
+      "discard": "old"
     }
   ],
   "consumers": [
