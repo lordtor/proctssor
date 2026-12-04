@@ -1,0 +1,217 @@
+openapi: "3.0.3"
+info:
+  title: SonarQube Service API
+  description: SonarQube integration service for platform workflow automation
+  version: "1.0.0"
+  contact:
+    name: Platform Team
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /ready:
+    get:
+      summary: Readiness check
+      responses:
+        "200":
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        "503":
+          description: Service is not ready
+  /live:
+    get:
+      summary: Liveness check
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveResponse"
+  /info:
+    get:
+      summary: Service information
+      responses:
+        "200":
+          description: Service info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InfoResponse"
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      responses:
+        "200":
+          description: Metrics in Prometheus exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+  /openapi.yaml:
+    get:
+      summary: OpenAPI specification
+      responses:
+        "200":
+          description: OpenAPI YAML specification
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        uptime:
+          type: integer
+    ReadyResponse:
+      type: object
+      properties:
+        ready:
+          type: boolean
+        dependencies:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              ready:
+                type: boolean
+    LiveResponse:
+      type: object
+      properties:
+        alive:
+          type: boolean
+    InfoResponse:
+      type: object
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        description:
+          type: string
+    WorkflowCommand:
+      type: object
+      required: [command, input]
+      properties:
+        command:
+          type: string
+          description: NATS command name
+          enum:
+            - init_team_environment
+            - create_group
+            - set_global_permissions
+            - create_permission_template
+            - health_check
+        input:
+          oneOf:
+            - $ref: "#/components/schemas/InitTeamEnvironmentInput"
+            - $ref: "#/components/schemas/CreateGroupInput"
+            - $ref: "#/components/schemas/SetGlobalPermissionsInput"
+            - $ref: "#/components/schemas/CreatePermissionTemplateInput"
+            - $ref: "#/components/schemas/HealthCheckInput"
+    ServiceResponse:
+      type: object
+      required: [success]
+      properties:
+        success:
+          type: boolean
+        error:
+          type: string
+        data:
+          type: object
+    InitTeamEnvironmentInput:
+      type: object
+      required: [team_name]
+      properties:
+        team_name:
+          type: string
+          description: Team name for environment initialization
+    InitTeamEnvironmentOutput:
+      type: object
+      properties:
+        group_name:
+          type: string
+        permission_template_name:
+          type: string
+        project_key_pattern:
+          type: string
+    CreateGroupInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: Group name (will be prefixed with sonar_)
+        description:
+          type: string
+    CreateGroupOutput:
+      type: object
+      properties:
+        name:
+          type: string
+        id:
+          type: string
+    SetGlobalPermissionsInput:
+      type: object
+      required: [group_name, permissions]
+      properties:
+        group_name:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+    SetGlobalPermissionsOutput:
+      type: object
+      properties:
+        group_name:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+    CreatePermissionTemplateInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        project_key_pattern:
+          type: string
+    CreatePermissionTemplateOutput:
+      type: object
+      properties:
+        name:
+          type: string
+        id:
+          type: string
+    HealthCheckInput:
+      type: object
+      properties: {}
+    HealthCheckOutput:
+      type: object
+      properties:
+        sonarqube_reachable:
+          type: boolean
+        version:
+          type: string
